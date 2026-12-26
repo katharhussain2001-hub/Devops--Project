@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ app_name }} | DevOps Status Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <span class="badge">CI/CD + AWS EC2 + Prometheus</span>
+        <h1>{{ app_name }}</h1>
+        <p class="subtitle">Containerized Flask microservice with automated CI/CD, Nginx reverse proxy, and Prometheus/Grafana observability.</p>
+      </div>
+      <div class="status-pill" id="health-pill">
+        <span class="dot"></span>
+        <span id="health-text">Healthy</span>
+      </div>
+    </header>
+
+    <section class="grid">
+      <article class="card">
+        <span class="card-label">Environment</span>
+        <strong class="card-value" id="env-value">{{ environment }}</strong>
+        <span class="card-meta">Config via environment variables</span>
+      </article>
+      <article class="card">
+        <span class="card-label">Release Version</span>
+        <strong class="card-value" id="version-value">v{{ version }}</strong>
+        <span class="card-meta">Commit: <code id="sha-value">{{ git_sha }}</code></span>
+      </article>
+      <article class="card">
+        <span class="card-label">Container / Host</span>
+        <strong class="card-value" id="host-value">{{ hostname }}</strong>
+        <span class="card-meta" id="python-value">Python Runtime</span>
+      </article>
+      <article class="card">
+        <span class="card-label">Service Uptime</span>
+        <strong class="card-value" id="uptime-value">{{ uptime_seconds }}s</strong>
+        <span class="card-meta" id="last-checked">Live telemetry active</span>
+      </article>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Service Endpoints</h2>
+        <button class="btn" id="refresh-btn" type="button">Refresh Status</button>
+      </div>
+      <div class="endpoints">
+        <a class="endpoint-item" href="/health" target="_blank" rel="noopener">
+          <span class="method">GET</span>
+          <span class="path">/health</span>
+          <span class="desc">JSON liveness &amp; readiness probe</span>
+        </a>
+        <a class="endpoint-item" href="/api/info" target="_blank" rel="noopener">
+          <span class="method">GET</span>
+          <span class="path">/api/info</span>
+          <span class="desc">Runtime metadata &amp; build diagnostics</span>
+        </a>
+        <a class="endpoint-item" href="/metrics" target="_blank" rel="noopener">
+          <span class="method">GET</span>
+          <span class="path">/metrics</span>
+          <span class="desc">Prometheus exposition metrics</span>
+        </a>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Architecture &amp; Cost-Protection Guardrails</h2>
+      </div>
+      <ul class="checklist">
+        <li>Non-root container execution (<code>appuser</code>) with multi-stage Python slim image</li>
+        <li>GitHub Actions CI/CD with Pytest, Trivy vulnerability scanning, and GHCR publishing</li>
+        <li>AWS Free-Tier-first single EC2 deployment in <code>ap-south-1</code> via Terraform &amp; AWS SSM</li>
+        <li>Local Docker Compose observability stack (Prometheus + Grafana) at zero cloud cost</li>
+      </ul>
+    </section>
+
+    <footer class="footer">
+      <span>Last updated: <span id="timestamp-value">--</span></span>
+      <span>Health probe: <code>/health</code></span>
+    </footer>
+  </div>
+
+  <script>
+    async function refreshTelemetry() {
+      const pill = document.getElementById("health-pill");
+      const healthText = document.getElementById("health-text");
+      try {
+        const [healthRes, infoRes] = await Promise.all([
+          fetch("/health"),
+          fetch("/api/info")
+        ]);
+        if (!healthRes.ok || !infoRes.ok) {
+          throw new Error("Health check returned non-200 status");
+        }
+        const health = await healthRes.json();
+        const info = await infoRes.json();
+
+        pill.classList.remove("unhealthy");
+        healthText.textContent = health.status === "healthy" ? "Healthy" : health.status;
+        document.getElementById("env-value").textContent = info.environment;
+        document.getElementById("version-value").textContent = "v" + info.version;
+        document.getElementById("sha-value").textContent = info.git_sha;
+        document.getElementById("host-value").textContent = info.hostname;
+        document.getElementById("python-value").textContent = "Python " + info.python_version;
+        document.getElementById("uptime-value").textContent = info.uptime_seconds + "s";
+        document.getElementById("timestamp-value").textContent = new Date(health.timestamp).toLocaleTimeString();
+      } catch (err) {
+        pill.classList.add("unhealthy");
+        healthText.textContent = "Degraded";
+      }
+    }
+
+    document.getElementById("refresh-btn").addEventListener("click", refreshTelemetry);
+    refreshTelemetry();
+    setInterval(refreshTelemetry, 10000);
+  </script>
+</body>
+</html>
