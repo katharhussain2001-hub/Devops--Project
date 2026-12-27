@@ -91,6 +91,17 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Locate any remaining setuptools or SBOM files in image
+        run: |
+          docker run --rm --entrypoint sh "${{ steps.meta.outputs.image }}:ci-${{ github.sha }}" -c '
+            echo "=== setuptools paths ==="
+            find / -iname "*setuptools*" 2>/dev/null | head -n 50
+            echo "=== sbom files ==="
+            find / -iregex ".*\(sbom\|spdx\|cdx\|cyclonedx\).*" 2>/dev/null | head -n 30
+            echo "=== setuptools dists (system python) ==="
+            /usr/local/bin/python -c "import importlib.metadata as m; print([(d.metadata[\"Name\"], d.version, str(d._path)) for d in m.distributions() if \"setuptools\" in d.metadata[\"Name\"].lower()])"
+          '
+
       - name: Run Trivy vulnerability scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
