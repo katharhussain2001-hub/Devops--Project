@@ -30,7 +30,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_VERSION=${APP_VERSION} \
     GIT_SHA=${GIT_SHA}
 
-RUN groupadd --gid 10001 appgroup && \
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/* && \
+    /usr/local/bin/python -m pip install --no-cache-dir --upgrade "setuptools>=78.1.1" && \
+    groupadd --gid 10001 appgroup && \
     useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser
 
 WORKDIR /app
@@ -42,7 +46,10 @@ USER appuser
 
 EXPOSE 5000
 
+STOPSIGNAL SIGTERM
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
 
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "2", "--access-logfile", "-", "--error-logfile", "-", "app.wsgi:app"]
+# Single worker with threads keeps in-process Prometheus counters/histograms consistent across scrapes
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "--worker-class", "gthread", "--timeout", "30", "--graceful-timeout", "15", "--keep-alive", "5", "--access-logfile", "-", "--error-logfile", "-", "app.wsgi:app"]
