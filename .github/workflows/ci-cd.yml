@@ -1,4 +1,3 @@
-```yaml
 name: CI-CD Pipeline
 
 on:
@@ -15,13 +14,12 @@ jobs:
   test:
     name: Test & Static Validation
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -43,51 +41,49 @@ jobs:
             bash -n "$script"
           done
 
-      - name: Validate Docker Compose & YAML configs
+      - name: Validate Docker Compose, YAML & JSON configs
         run: |
           docker compose config -q
-
+          APP_IMAGE=ghcr.io/example/app:test docker compose -f docker/docker-compose.ec2.yml config -q
           python -c "
-          import yaml, pathlib
-
+          import json, pathlib, yaml
           for f in [
-              '.github/workflows/ci-cd.yml',
-              'docker-compose.yml',
-              'docker/docker-compose.ec2.yml',
-              'monitoring/prometheus/prometheus.yml',
-              'monitoring/prometheus/alerts.yml',
-              'monitoring/grafana/provisioning/datasources/datasource.yml',
-              'monitoring/grafana/provisioning/dashboards/dashboard.yml',
+            '.github/workflows/ci-cd.yml',
+            'docker-compose.yml',
+            'docker/docker-compose.ec2.yml',
+            'monitoring/prometheus/prometheus.yml',
+            'monitoring/prometheus/alerts.yml',
+            'monitoring/grafana/provisioning/datasources/datasource.yml',
+            'monitoring/grafana/provisioning/dashboards/dashboard.yml',
           ]:
               yaml.safe_load(pathlib.Path(f).read_text(encoding='utf-8'))
-
-          print('All YAML files valid.')
+          json.loads(pathlib.Path('monitoring/grafana/dashboards/flask-devops-dashboard.json').read_text(encoding='utf-8'))
+          print('All YAML and JSON files valid.')
           "
 
   build-and-scan:
     name: Build Image & Trivy Security Scan
     runs-on: ubuntu-latest
     needs: test
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compute lowercase image name
         id: meta
-        run: |
-          echo "image=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        run: echo "image=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image for local scan
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile
           load: true
           push: false
+          provenance: false
           tags: ${{ steps.meta.outputs.image }}:ci-${{ github.sha }}
           build-args: |
             APP_VERSION=1.0.0
@@ -95,12 +91,12 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Run Trivy Security Scan
+      - name: Run Trivy vulnerability scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.meta.outputs.image }}:ci-${{ github.sha }}
           format: table
-          exit-code: '0'
+          exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
           severity: CRITICAL,HIGH
@@ -109,19 +105,15 @@ jobs:
     name: Publish Image to GHCR
     runs-on: ubuntu-latest
     needs: build-and-scan
-
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
     permissions:
       contents: read
       packages: write
-
     outputs:
       image_uri: ${{ steps.push_meta.outputs.image_uri }}
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compute lowercase image name
         id: push_meta
@@ -131,21 +123,22 @@ jobs:
           echo "image_uri=${IMAGE}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build and push container image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile
           push: true
+          provenance: false
           tags: |
             ${{ steps.push_meta.outputs.image }}:${{ github.sha }}
             ${{ steps.push_meta.outputs.image }}:latest
@@ -158,21 +151,27 @@ jobs:
     name: Deploy to AWS EC2 via SSM
     runs-on: ubuntu-latest
     needs: publish
-
+    # Cost protection gate: deployment only runs after manual configuration and approval
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_AWS_DEPLOY == 'true'
-
     environment: production
-
     permissions:
       id-token: write
       contents: read
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Validate deployment configuration
+        env:
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          if [ -z "$EC2_INSTANCE_ID" ]; then
+            echo "ERROR: Repository variable EC2_INSTANCE_ID must be set."
+            exit 1
+          fi
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
@@ -184,7 +183,6 @@ jobs:
           NGINX_MAIN_B64=$(base64 -w0 nginx/nginx.conf)
           NGINX_SITE_B64=$(base64 -w0 nginx/conf.d/default.conf)
           DEPLOY_B64=$(base64 -w0 scripts/deploy.sh)
-
           {
             echo "compose_b64=$COMPOSE_B64"
             echo "nginx_main_b64=$NGINX_MAIN_B64"
@@ -198,29 +196,20 @@ jobs:
           IMAGE_URI: ${{ needs.publish.outputs.image_uri }}
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
           AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
-          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
-          GHCR_ACTOR: ${{ github.actor }}
-
         run: |
           set -euo pipefail
-
           REMOTE_CMD=$(cat <<EOF
           set -euo pipefail
           mkdir -p /opt/devops-app/nginx/conf.d
-
           echo '${{ steps.payload.outputs.compose_b64 }}' | base64 -d > /opt/devops-app/docker-compose.ec2.yml
           echo '${{ steps.payload.outputs.nginx_main_b64 }}' | base64 -d > /opt/devops-app/nginx/nginx.conf
           echo '${{ steps.payload.outputs.nginx_site_b64 }}' | base64 -d > /opt/devops-app/nginx/conf.d/default.conf
           echo '${{ steps.payload.outputs.deploy_b64 }}' | base64 -d > /opt/devops-app/deploy.sh
-
           chmod +x /opt/devops-app/deploy.sh
-
-          APP_DIR=/opt/devops-app APP_IMAGE="${IMAGE_URI}" GIT_SHA="${{ github.sha }}" GHCR_USER="${GHCR_ACTOR}" GHCR_TOKEN="${GHCR_READ_TOKEN}" /opt/devops-app/deploy.sh
+          APP_DIR=/opt/devops-app APP_IMAGE="${IMAGE_URI}" GIT_SHA="${{ github.sha }}" /opt/devops-app/deploy.sh
           EOF
           )
-
           PARAMS_JSON=$(python -c "import json, sys; print(json.dumps({'commands': [sys.argv[1]]}))" "$REMOTE_CMD")
-
           CMD_ID=$(aws ssm send-command \
             --region "$AWS_REGION" \
             --instance-ids "$INSTANCE_ID" \
@@ -229,51 +218,27 @@ jobs:
             --parameters "$PARAMS_JSON" \
             --query "Command.CommandId" \
             --output text)
-
           echo "SSM Command ID: $CMD_ID"
-
-          aws ssm wait command-executed \
-            --region "$AWS_REGION" \
-            --command-id "$CMD_ID" \
-            --instance-id "$INSTANCE_ID"
-
-          STATUS=$(aws ssm get-command-invocation \
-            --region "$AWS_REGION" \
-            --command-id "$CMD_ID" \
-            --instance-id "$INSTANCE_ID" \
-            --query "Status" \
-            --output text)
-
-          aws ssm get-command-invocation \
-            --region "$AWS_REGION" \
-            --command-id "$CMD_ID" \
-            --instance-id "$INSTANCE_ID" \
-            --query "StandardOutputContent" \
-            --output text
-
+          aws ssm wait command-executed --region "$AWS_REGION" --command-id "$CMD_ID" --instance-id "$INSTANCE_ID"
+          STATUS=$(aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query "Status" --output text)
+          aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query "StandardOutputContent" --output text
           if [ "$STATUS" != "Success" ]; then
-            aws ssm get-command-invocation \
-              --region "$AWS_REGION" \
-              --command-id "$CMD_ID" \
-              --instance-id "$INSTANCE_ID" \
-              --query "StandardErrorContent" \
-              --output text
-
+            aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query "StandardErrorContent" --output text
             exit 1
           fi
 
       - name: Verify public application health endpoint
         if: vars.APP_PUBLIC_URL != ''
+        env:
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
         run: |
+          TARGET_URL="${APP_PUBLIC_URL%/}/health"
           for i in $(seq 1 5); do
-            if curl -fsS "${{ vars.APP_PUBLIC_URL }}/health"; then
+            if curl -fsS "$TARGET_URL"; then
               echo ""
               echo "Public health check succeeded."
               exit 0
             fi
-
             sleep 5
           done
-
           exit 1
-```
